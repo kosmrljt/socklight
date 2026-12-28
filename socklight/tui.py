@@ -1290,11 +1290,13 @@ class ProxyApp(App):
                 self.filter_engine.block_category(cat.name)
                 self._proxy_log(f"CATEGORY {cat.abbrev} {cat.name} → BLOCKED", force=True)
                 self._save_rules()
+                self._close_denied()
                 self._cat_tick = 3
             else:
-                rule = self.filter_engine.add_rule(arg, RuleKind.DENY)
-                self._proxy_log(f"RULE + deny {rule.original}", force=True)
+                rule = self.filter_engine.put_first(arg, RuleKind.DENY)
+                self._proxy_log(f"RULE + deny {rule.original}{' (IP range)' if rule.is_network else ''}", force=True)
                 self._save_rules()
+                self._close_denied()
 
         elif cmd == "allow":
             if not arg:
@@ -1311,8 +1313,8 @@ class ProxyApp(App):
                 self._save_rules()
                 self._cat_tick = 3
             else:
-                rule = self.filter_engine.add_rule(arg, RuleKind.ALLOW)
-                self._proxy_log(f"RULE + allow {rule.original}", force=True)
+                rule = self.filter_engine.put_first(arg, RuleKind.ALLOW)
+                self._proxy_log(f"RULE + allow {rule.original}{' (IP range)' if rule.is_network else ''}", force=True)
                 self._save_rules()
 
         elif cmd == "remove":
@@ -2118,6 +2120,12 @@ class ProxyApp(App):
             self._w_status.update(msg)
         except Exception:
             pass
+
+    def _close_denied(self) -> None:
+        """After a new deny rule: close the connections that it blocks."""
+        closed = self._server.cancel_denied() if self._server is not None else 0
+        if closed:
+            self._proxy_log(f"KILL    {closed} active connection(s) denied by the new rule", force=True)
 
     def _do_kill(self, conn_id: int) -> None:
         """Cancel the relay for connection *conn_id* and log the result."""

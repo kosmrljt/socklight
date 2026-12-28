@@ -505,3 +505,13 @@ class TestIpRanges:
         assert rule.is_network and rule.matches("192.168.3.4", 1)
         assert not rule.matches("192.168.3.4.example.com", 1)
         assert not FilterRule.parse("example.com").is_network
+
+
+def test_put_first_newest_rule_wins():
+    engine = FilterEngine(FilterMode.DENYLIST)
+    engine.put_first("*.example.com", RuleKind.ALLOW)
+    engine.put_first("*.example.com", RuleKind.DENY)            # same pattern: replaced
+    assert [r.kind for r in engine.rules] == [RuleKind.DENY]
+    engine.put_first("safe.example.com", RuleKind.ALLOW)        # exception, typed later
+    assert engine.is_allowed("safe.example.com", 443)
+    assert not engine.is_allowed("ads.example.com", 443)

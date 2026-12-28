@@ -343,3 +343,30 @@ class TestProxyServerIntegration:
                 assert any("DENIED" in m and "address:" in m for m in logs)
                 tg.cancel_scope.cancel()
         run(_())
+
+    def test_cancel_denied_closes_only_blocked_connections(self):
+        async def _():
+            proxy_port, dest_port = free_port(), free_port()
+            engine = FilterEngine(FilterMode.DENYLIST)
+            tracker = ConnectionTracker()
+            async with anyio.create_task_group() as tg:
+                listener = await anyio.create_tcp_listener(local_host="127.0.0.1", local_port=dest_port)
+                tg.start_soon(listener.serve, _echo_handler)
+                server = ProxyServer(tracker=tracker, filter_engine=engine, host="127.0.0.1",
+                                     port=proxy_port, log=lambda _: None)
+                tg.start_soon(server.start)
+                await anyio.sleep(0.05)
+                client, status = await _socks5_connect(proxy_port, (127, 0, 0, 1), dest_port)
+                async with client:
+                    assert status == ReplyStatus.SUCCEEDED
+                    engine.put_first("10.0.0.0/8", RuleKind.DENY)
+                    assert server.cancel_denied() == 0
+                    engine.put_first("127.0.0.0/8", RuleKind.DENY)
+                    assert server.cancel_denied() == 1
+                    with anyio.fail_after(2):
+                        try:
+                            assert await client.receive(1) == b""
+                        except (EndOfStream, anyio.BrokenResourceError):
+                            pass
+                tg.cancel_scope.cancel()
+        run(_())

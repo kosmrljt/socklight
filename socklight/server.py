@@ -173,6 +173,7 @@ class ProxyServer:
         self.log = log
         self._listener = None
         self._cancel_scopes: dict[int, anyio.CancelScope] = {}
+        self._addresses: dict[int, str] = {}  # connection ID → address after DNS
         # Per-connection throttle state — shared with the relay task so that
         # live updates from the TUI (T key) propagate without restarting.
         self._conn_throttle: dict[int, ThrottleState] = {}
@@ -278,6 +279,29 @@ class ProxyServer:
             scope.cancel()
             return True
         return False
+
+    def cancel_denied(self) -> int:
+        """Close active connections that a deny rule or category would block now.
+
+        Call it after adding a rule.  The default of ALLOWLIST mode does not count:
+        switching the mode affects only new connections.  Returns how many were closed.
+        """
+        closed = 0
+        for conn in self.tracker.active_connections:
+            address = self._addresses.get(conn.id)
+            if address is None:
+                continue  # not connected yet
+            host, port = conn.target_host, conn.target_port
+            allowed, rule = self.filter_engine.check_verbose(host, port)
+            if rule is not None:
+                denied = not allowed
+            else:
+                denied = self.classifier.is_category_blocked(conn.category)
+            if not denied:
+                denied = self.filter_engine.check_address(address, port, rule) is not None
+            if denied and self.cancel_connection(conn.id):
+                closed += 1
+        return closed
 
     async def stop(self) -> None:
         """Close the listener so no new connections are accepted.
@@ -516,6 +540,7 @@ class ProxyServer:
                     relay_scope: anyio.CancelScope
                     with anyio.CancelScope() as relay_scope:
                         self._cancel_scopes[conn.id] = relay_scope
+                        self._addresses[conn.id] = resolved
                         self._conn_throttle[conn.id] = throttle_state
                         try:
                             await relay_streams(
@@ -542,6 +567,7 @@ class ProxyServer:
                             return
                         finally:
                             self._cancel_scopes.pop(conn.id, None)
+                            self._addresses.pop(conn.id, None)
                             self._conn_throttle.pop(conn.id, None)
 
                     if relay_scope.cancelled_caught:

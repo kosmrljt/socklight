@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "socklight"
-version = "0.2.1"
+version = "0.2.3"
 description = "SOCKS5 development proxy with live terminal dashboard"
 readme = "README.md"
 license = { text = "MIT" }
@@ -13,7 +13,8 @@ dependencies = [
     "anyio>=4.4",
     "pyperclip>=1.8",
     "textual>=0.70",
-    "uvloop>=0.19; sys_platform == 'linux'",
+    # 0.23 and newer crash the dashboard (Textual) at start on Python 3.13
+    "uvloop>=0.19,<0.23; sys_platform == 'linux'",
 ]
 
 [project.scripts]

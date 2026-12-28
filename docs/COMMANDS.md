@@ -103,11 +103,19 @@ throttle slow-api.example.com delay:300ms
 
 **Priority order** (first match wins):
 
-1. Host DENY rule → block
-2. Host ALLOW rule → pass through (bypasses category check)
-3. Category blocked? → block
-4. Category explicitly allowed? → pass through
-5. Mode default: DENYLIST = allow, ALLOWLIST = block
+1. Host rules and IP ranges, from top to bottom: the first one that matches decides (`allow` bypasses the category check)
+2. Category blocked? → block
+3. Category explicitly allowed? → pass through
+4. Mode default: DENYLIST = allow, ALLOWLIST = block
+
+**A rule that you type goes to the top**, so the newest one always takes effect. For an exception, type the wide rule first:
+
+```
+deny  192.168.0.0/16
+allow nas.lan
+```
+
+`deny` also closes the active connections that it blocks.
 
 ---
 

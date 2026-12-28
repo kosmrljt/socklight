@@ -238,6 +238,15 @@ class FilterEngine:
             self.version += 1
         return rule
 
+    def put_first(self, text: str, kind: RuleKind) -> FilterRule:
+        """Rule typed by the user: on top, so it always takes effect (first match wins).
+
+        An older rule for the same pattern and port is replaced.
+        """
+        while self.remove_rule(text):
+            pass
+        return self.prepend_rule(text, kind)
+
     def find_rule(self, text: str) -> "FilterRule | None":
         """Return the first rule whose pattern and port match *text*, or None."""
         probe = FilterRule.parse(text.strip().lower())
