@@ -435,3 +435,73 @@ class TestFilterEngine:
             assert e2.rules == []
         finally:
             os.unlink(path)
+
+
+class TestIpRanges:
+    """deny 192.168.0.0/16 — also for names that resolve to it."""
+
+    LOCAL = ["0.0.0.0/8", "10.0.0.0/8", "127.0.0.0/8", "192.168.0.0/16", "::/127", "fc00::/7"]
+
+    def _engine(self, mode=FilterMode.DENYLIST, before=(), after=()):
+        engine = FilterEngine(mode)
+        for r in before:
+            engine.add_rule(r, RuleKind.ALLOW)
+        for r in self.LOCAL:
+            engine.add_rule(r)
+        for r in after:
+            engine.add_rule(r, RuleKind.ALLOW)
+        return engine
+
+    def _allowed(self, engine, host, address, port=443):
+        ok, rule = engine.check_verbose(host, port)
+        return ok and engine.check_address(address, port, rule) is None
+
+    def test_literal_address(self):
+        engine = self._engine()
+        assert not engine.is_allowed("192.168.1.1", 80)
+        assert not engine.is_allowed("::1", 80)
+        assert not engine.is_allowed("::ffff:10.0.0.1", 80)
+        assert engine.is_allowed("193.2.1.66", 80)
+
+    def test_name_that_resolves_to_the_range(self):
+        engine = self._engine()
+        assert engine.is_allowed("router.test", 80)          # the name alone says nothing
+        assert not self._allowed(engine, "router.test", "192.168.1.1")
+        assert not self._allowed(engine, "router.test", "::ffff:192.168.1.1")
+        assert self._allowed(engine, "example.com", "93.184.216.34")
+
+    def test_order_decides(self):
+        above = self._engine(FilterMode.ALLOWLIST, before=["nas.lan"])
+        below = self._engine(FilterMode.ALLOWLIST, after=["nas.lan"])
+        assert self._allowed(above, "nas.lan", "192.168.1.5")
+        assert not self._allowed(below, "nas.lan", "192.168.1.5")
+
+    def test_allowlist_does_not_open_more(self):
+        engine = self._engine(FilterMode.ALLOWLIST, after=["*.example.com"])
+        assert self._allowed(engine, "a.example.com", "93.184.216.34")
+        assert not self._allowed(engine, "a.example.com", "10.0.0.1")
+        assert not self._allowed(engine, "other.com", "93.184.216.34")
+
+    def test_port(self):
+        engine = FilterEngine()
+        engine.add_rule("10.0.0.0/8:22")
+        engine.add_rule("[fc00::/7]:22")
+        assert not engine.is_allowed("10.1.1.1", 22)
+        assert engine.is_allowed("10.1.1.1", 80)
+        assert not engine.is_allowed("fd00::1", 22)
+
+    def test_remove_and_file(self, tmp_path):
+        engine = self._engine()
+        path = tmp_path / "r.rules"
+        engine.save_rules_file(path)
+        loaded = FilterEngine()
+        loaded.load_rules_file(path)
+        assert not loaded.is_allowed("10.1.2.3", 80)
+        assert loaded.remove_rule("10.0.0.0/8")
+        assert loaded.is_allowed("10.1.2.3", 80)
+
+    def test_rule_matches(self):
+        rule = FilterRule.parse("192.168.0.0/16")
+        assert rule.is_network and rule.matches("192.168.3.4", 1)
+        assert not rule.matches("192.168.3.4.example.com", 1)
+        assert not FilterRule.parse("example.com").is_network

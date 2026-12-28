@@ -28,6 +28,10 @@ Rule patterns:
   "*.example.com"         → any subdomain
   "*.example.com:8080"    → any subdomain on port 8080
   "*"                     → everything
+  "192.168.0.0/16"        → IP range (also "fc00::/7", "10.0.0.0/8:443")
+
+An IP range is compared with the address that the proxy really connects to,
+so a name that resolves to an address in the range matches too (see ``check_address``).
 
 Rules file (``--rules-file``)::
 
@@ -43,9 +47,29 @@ from __future__ import annotations
 
 import enum
 import fnmatch
+import ipaddress
 import re
 from dataclasses import dataclass
 from pathlib import Path
+
+
+def _parse_network(text: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
+    """``10.0.0.0/8`` → network; anything without a prefix length → None."""
+    if "/" not in text:
+        return None
+    try:
+        return ipaddress.ip_network(text, strict=False)
+    except ValueError:
+        return None
+
+
+def _parse_address(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """IP address, or None for a host name.  ``::ffff:10.0.0.1`` is ``10.0.0.1``."""
+    try:
+        addr = ipaddress.ip_address(text.split("%", 1)[0])
+    except ValueError:
+        return None
+    return getattr(addr, "ipv4_mapped", None) or addr
 
 
 class FilterMode(enum.Enum):
@@ -83,6 +107,11 @@ class FilterRule:
     kind: RuleKind = RuleKind.DENY
     original: str = ""
 
+    @property
+    def is_network(self) -> bool:
+        """True for an IP range such as ``10.0.0.0/8``."""
+        return _parse_network(self.pattern) is not None
+
     @classmethod
     def parse(cls, text: str, kind: RuleKind = RuleKind.DENY) -> FilterRule:
         """Parse a rule from user input.
@@ -95,7 +124,6 @@ class FilterRule:
             FilterRule.parse("example.com:443", RuleKind.ALLOW)
                 → pattern="example.com", port=443, kind=ALLOW
         """
-        import ipaddress
         text = text.strip().lower()
         original = text
         port = None
@@ -131,6 +159,10 @@ class FilterRule:
 
     def matches(self, host: str, port: int) -> bool:
         """Return True if (host, port) matches this rule."""
+        network = _parse_network(self.pattern)
+        if network is not None:
+            addr = _parse_address(host)
+            return addr is not None and addr in network and self.port in (None, port)
         if not fnmatch.fnmatch(host.lower(), self.pattern):
             return False
         if self.port is not None and self.port != port:
@@ -165,6 +197,8 @@ class FilterEngine:
         self.mode = mode
         self._rules: list[FilterRule] = []
         self._compiled: dict[str, re.Pattern] = {}  # pattern → compiled regex
+        # pattern → network for IP ranges, None for host patterns
+        self._networks: dict[str, ipaddress.IPv4Network | ipaddress.IPv6Network | None] = {}
         # Runtime category overrides: True=explicitly denied, False=explicitly allowed.
         # Absent = use TOML default.  Mirrors Classifier._cat_overrides for persistence.
         self._cat_overrides: dict[str, bool] = {}
@@ -291,6 +325,12 @@ class FilterEngine:
 
         *host_lower* must already be lowercased by the caller.
         """
+        network = self._network(rule)
+        if network is not None:
+            addr = _parse_address(host_lower)
+            if addr is None or addr not in network:
+                return False
+            return rule.port is None or rule.port == port
         regex = self._compiled.get(rule.pattern)
         if regex is None:
             # Fallback for rules loaded before _compiled was populated.
@@ -317,6 +357,35 @@ class FilterEngine:
             if self._matches(rule, host_lower, port):
                 return rule.kind == RuleKind.ALLOW, rule
         return self.mode == FilterMode.DENYLIST, None
+
+    def _network(self, rule: FilterRule):
+        """The rule's IP range (cached), or None for a host pattern."""
+        if rule.pattern not in self._networks:
+            self._networks[rule.pattern] = _parse_network(rule.pattern)
+        return self._networks[rule.pattern]
+
+    def check_address(
+        self, address: str, port: int, matched: FilterRule | None = None
+    ) -> FilterRule | None:
+        """Second check, after DNS: is the address in a denied IP range?
+
+        ``check_verbose`` sees only what the client asked for.  A name can resolve
+        to anything, also to 192.168.1.1, so the address that it resolves to is
+        compared with the IP ranges here.  Call it only when ``check_verbose``
+        allowed the connection: a denied name must not even cause a DNS query.
+
+        *matched* is the rule that ``check_verbose`` returned.  Only ranges above
+        it count — first match wins, so ``allow nas.lan`` above
+        ``deny 192.168.0.0/16`` is an exception, and below it is not.
+
+        Returns the DENY rule that matched, or None.
+        """
+        for rule in self._rules:
+            if matched is not None and rule == matched:
+                return None
+            if self._network(rule) is not None and self._matches(rule, address.lower(), port):
+                return rule if rule.kind == RuleKind.DENY else None
+        return None
 
     # ---- file loading ----
 

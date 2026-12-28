@@ -380,6 +380,7 @@ class ProxyServer:
                 #   3. Category deny (@cat / TOML block=true) → block
                 #   4. Category allow (@cat override)  → pass, bypass mode default
                 #   5. Mode default                    → DENYLIST=pass, ALLOWLIST=block
+                # What passes is resolved, and the address checked against IP ranges (Phase 3).
                 allowed, rule = self.filter_engine.check_verbose(
                     request.host, request.port
                 )
@@ -453,9 +454,15 @@ class ProxyServer:
                     # ``scope.cancelled_caught`` instead of catching.)
                     with anyio.fail_after(self.connect_timeout):
                         resolved = await _resolve(request.host)
-                        target_stream = await anyio.connect_tcp(
-                            resolved, request.port
+                        # A name can resolve to a private address: check IP ranges on
+                        # the address that is really used (no second DNS lookup).
+                        ip_rule = self.filter_engine.check_address(
+                            resolved, request.port, rule
                         )
+                        if ip_rule is None:
+                            target_stream = await anyio.connect_tcp(
+                                resolved, request.port
+                            )
                 except TimeoutError:
                     self.log(f"TIMEOUT {target}")
                     try:
@@ -480,6 +487,15 @@ class ProxyServer:
                     except (EndOfStream, ClosedResourceError, BrokenResourceError, ConnectionError):
                         pass
                     self.tracker.close(conn, failed=True)
+                    return
+
+                if ip_rule is not None:
+                    self.log(f"DENIED  {target}{cat_tag} (rule: {ip_rule.original}, address: {resolved})")
+                    try:
+                        await send_reply(client_stream, ReplyStatus.NOT_ALLOWED)
+                    except (EndOfStream, ClosedResourceError, BrokenResourceError, ConnectionError):
+                        pass
+                    self.tracker.deny(conn)
                     return
 
                 # ---- Phase 4 + 5: Reply, then relay ----

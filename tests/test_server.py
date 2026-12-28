@@ -316,3 +316,30 @@ class TestProxyServerIntegration:
 
                 tg.cancel_scope.cancel()
         run(_())
+
+    def test_ip_range_applies_to_resolved_name(self):
+        """deny 127.0.0.0/8 blocks the name localhost, not only the address."""
+        async def _():
+            proxy_port, dest_port = free_port(), free_port()
+            engine = FilterEngine(FilterMode.DENYLIST)
+            engine.add_rule("127.0.0.0/8")
+            engine.add_rule("::/127")
+            tracker, logs = ConnectionTracker(), []
+            async with anyio.create_task_group() as tg:
+                listener = await anyio.create_tcp_listener(local_host="127.0.0.1", local_port=dest_port)
+                tg.start_soon(listener.serve, _echo_handler)
+                server = ProxyServer(tracker=tracker, filter_engine=engine,
+                                     host="127.0.0.1", port=proxy_port, log=logs.append)
+                tg.start_soon(server.start)
+                await anyio.sleep(0.05)
+                client = await anyio.connect_tcp("127.0.0.1", proxy_port)
+                async with client:
+                    await client.send(b"\x05\x01\x00")
+                    await client.receive(2)
+                    name = b"localhost"
+                    await client.send(b"\x05\x01\x00\x03" + bytes([len(name)]) + name + struct.pack("!H", dest_port))
+                    reply = await client.receive(10)
+                    assert reply[1] == ReplyStatus.NOT_ALLOWED
+                assert any("DENIED" in m and "address:" in m for m in logs)
+                tg.cancel_scope.cancel()
+        run(_())

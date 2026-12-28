@@ -9,6 +9,7 @@ Type in the command bar at the bottom. `Tab` autocompletes, `↑ ↓` browse his
 ```
 deny  *.ads.com              block all subdomains (not the root ads.com itself)
 deny  tracker.io:443         block specific host + port
+deny  192.168.0.0/16         block an IP range, also hosts that resolve to it
 allow api.myapp.com          add allow rule
 remove *.ads.com             remove a rule
 clear                        remove all filter rules
@@ -119,10 +120,38 @@ throttle slow-api.example.com delay:300ms
 | `*.example.com` | Any subdomain of example.com — **not** `example.com` itself |
 | `*.example.com:8080` | Any subdomain on port 8080 |
 | `*` | Everything |
+| `192.168.0.0/16` | IP range, any port (also `10.0.0.0/8:443`, `fc00::/7`) |
 
 Patterns use fnmatch wildcards — `*` matches any string including dots.
 **Note:** `*.example.com` matches `sub.example.com` but **not** the root `example.com`.
 To block both, add two rules: `deny *.example.com` and `deny example.com`.
+
+### IP ranges: keep clients out of your local network
+
+`deny 192.168.*` looks only at the text that the client sends, so a name that resolves to `192.168.1.1` still gets through.
+An IP range is compared with the address after DNS, the one that sockLight really connects to:
+
+```
+allow nas.lan                # an exception: it must be above the ranges
+
+deny 0.0.0.0/8
+deny 10.0.0.0/8
+deny 100.64.0.0/10
+deny 127.0.0.0/8
+deny 169.254.0.0/16
+deny 172.16.0.0/12
+deny 192.168.0.0/16
+deny ::/127
+deny fc00::/7
+deny fe80::/10
+
+allow *.example.com          # allowed, unless it resolves to one of the ranges above
+```
+
+- First match wins, as for all rules: a range protects only from the rules **below** it, categories and the mode included.
+- `allow 192.168.1.0/24` works for clients that ask for the address. Names are allowed by name.
+- A name that is denied is never resolved, so it causes no DNS query.
+- Exports (`save pac`, `save privoxy`, `save adblock`) leave ranges out, with a comment.
 
 ---
 
